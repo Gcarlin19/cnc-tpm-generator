@@ -34,6 +34,22 @@ async function getExtractedTextPreview(pdf) {
   return pages.join('\n').slice(0, 10000);
 }
 
+async function getPagePreviews(pdf) {
+  const previews = [];
+  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+    const page = await pdf.getPage(pageNumber);
+    const content = await page.getTextContent();
+    const text = content.items
+      .filter((item) => typeof item.str === 'string' && item.str.trim())
+      .map((item) => item.str.trim())
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    previews.push({ pageNumber, text: text.slice(0, 500) });
+  }
+  return previews;
+}
+
 function App() {
   const [tasks, setTasks] = useState(initialTasks);
   const [activeFrequency, setActiveFrequency] = useState('All tasks');
@@ -46,6 +62,7 @@ function App() {
   const [draft, setDraft] = useState({});
   const [extractedText, setExtractedText] = useState('');
   const [showExtractedText, setShowExtractedText] = useState(false);
+  const [pagePreviews, setPagePreviews] = useState([]);
   const inputRef = useRef(null);
 
   const counts = useMemo(() => Object.fromEntries(FREQUENCIES.map((frequency) => [frequency, tasks.filter((task) => task.frequency === frequency).length])), [tasks]);
@@ -63,6 +80,7 @@ function App() {
     setFileName(file.name);
     setExtractedText('');
     setShowExtractedText(false);
+    setPagePreviews([]);
     try {
       const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
       try {
@@ -71,7 +89,12 @@ function App() {
         console.warn('Could not generate the extracted-text preview.', previewError);
         setExtractedText('Text preview is unavailable for this PDF.');
       }
-      // Debug preview is collected separately; maintenance task extraction remains unchanged.
+      try {
+        setPagePreviews(await getPagePreviews(pdf));
+      } catch (pagePreviewError) {
+        console.warn('Could not generate page previews.', pagePreviewError);
+      }
+      // Debug previews are collected separately; maintenance task extraction remains unchanged.
       const extracted = await extractMaintenanceTasks(pdf, file.name);
       const now = Date.now();
       const imported = extracted.map((task, index) => ({ ...task, id: now + index }));
@@ -147,6 +170,15 @@ function App() {
             <textarea id="extracted-pdf-text" readOnly value={extractedText} style={{ display: 'block', width: '100%', minHeight: 220, maxHeight: 360, overflowY: 'auto', resize: 'vertical', padding: 12, border: '1px solid #dfe4e6', borderRadius: 6, background: '#fff', color: '#34424a', font: '12px/1.5 monospace', whiteSpace: 'pre-wrap' }} />
           </div>}
         </div>
+        {pagePreviews.length > 0 && <details style={{ marginTop: 10, padding: '10px 12px', border: '1px solid #e5e9e9', borderRadius: 6, background: '#fff' }}>
+          <summary style={{ cursor: 'pointer', color: '#34464e', fontSize: 14, fontWeight: 600 }}>Page Preview</summary>
+          <div style={{ marginTop: 10, display: 'grid', gap: 10 }}>
+            {pagePreviews.map(({ pageNumber, text }) => <section key={pageNumber} style={{ borderTop: '1px solid #eef0f0', paddingTop: 9 }}>
+              <strong style={{ display: 'block', marginBottom: 5, color: '#34424a', fontSize: 13 }}>Page {pageNumber}</strong>
+              <pre style={{ margin: 0, color: '#68777d', font: '12px/1.5 monospace', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text || '[No extractable text on this page]'}</pre>
+            </section>)}
+          </div>
+        </details>}
         {notice && <div className={`notice ${notice.startsWith('Found') ? 'notice-success' : 'notice-info'}`}><AlertCircle size={16} /><span>{notice}</span><button aria-label="Dismiss" onClick={() => setNotice('')}><X size={15} /></button></div>}
         <section className="stats-grid"><div className="stat-card total-stat"><div className="stat-top"><span className="stat-label">TOTAL TASKS</span><div className="stat-icon blue-icon"><ClipboardCheck size={17} /></div></div><div className="stat-value">{tasks.length}<span className="stat-unit">tasks</span></div><div className="stat-foot">Across {FREQUENCIES.length} maintenance intervals</div></div><div className="stat-card"><div className="stat-top"><span className="stat-label">READY TO SCHEDULE</span><div className="stat-icon green-icon"><ShieldCheck size={17} /></div></div><div className="stat-value">{readyCount}<span className="stat-unit">tasks</span></div><div className="stat-foot">{tasks.length - readyCount} awaiting review</div></div><div className="stat-card"><div className="stat-top"><span className="stat-label">MOST FREQUENT</span><div className="stat-icon amber-icon"><Clock3 size={17} /></div></div><div className="stat-value">{tasks.length ? FREQUENCIES.reduce((a, b) => counts[a] >= counts[b] ? a : b) : '—'}</div><div className="stat-foot">{tasks.length ? `${Math.max(...Object.values(counts))} tasks in this interval` : 'No tasks yet'}</div></div><div className="stat-card"><div className="stat-top"><span className="stat-label">MANUAL SOURCE</span><div className="stat-icon violet-icon"><FileText size={17} /></div></div><div className="stat-value source-value">{fileName || 'Sample plan'}</div><div className="stat-foot">{fileName ? 'PDF processed locally' : 'Upload a manual to get started'}</div></div></section>
         <section className="schedule-card"><div className="schedule-header"><div><div className="section-title-row"><h2>Maintenance schedule</h2><span className="task-count">{tasks.length} tasks</span></div><p className="section-description">Review, refine and organize your preventive maintenance activities.</p></div><button className="button button-add" onClick={addTask}><Plus size={16} /> Add task</button></div>
