@@ -16,7 +16,23 @@ const initialTasks = [
   { id: 7, task: 'Inspect electrical cabinet filters and clean cooling fan', frequency: '6 Monthly', area: 'Electrical cabinet', source: 'Operator manual', status: 'Review' },
   { id: 8, task: 'Inspect machine geometry and verify axis alignment', frequency: 'Annual', area: 'Precision & alignment', source: 'Operator manual', status: 'Review' },
 ];
+
 const frequencyColors = { Daily: 'blue', Weekly: 'teal', '2 Weekly': 'teal', Monthly: 'violet', Quarterly: 'amber', '4 Monthly': 'amber', '6 Monthly': 'orange', Annual: 'rose', '2 Yearly': 'rose', '3 Yearly': 'rose', '5 Yearly': 'rose', 'Runtime Based': 'blue' };
+
+async function getExtractedTextPreview(pdf) {
+  const pages = [];
+  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+    const page = await pdf.getPage(pageNumber);
+    const content = await page.getTextContent();
+    const pageText = content.items
+      .filter((item) => typeof item.str === 'string' && item.str.trim())
+      .map((item) => item.str.trim())
+      .join(' ');
+    pages.push(pageText);
+    if (pages.join('\n').length >= 10000) break;
+  }
+  return pages.join('\n').slice(0, 10000);
+}
 
 function App() {
   const [tasks, setTasks] = useState(initialTasks);
@@ -28,7 +44,10 @@ function App() {
   const [notice, setNotice] = useState('');
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState({});
+  const [extractedText, setExtractedText] = useState('');
+  const [showExtractedText, setShowExtractedText] = useState(false);
   const inputRef = useRef(null);
+
   const counts = useMemo(() => Object.fromEntries(FREQUENCIES.map((frequency) => [frequency, tasks.filter((task) => task.frequency === frequency).length])), [tasks]);
   const filteredTasks = useMemo(() => tasks.filter((task) => (activeFrequency === 'All tasks' || task.frequency === activeFrequency) && `${task.task} ${task.area} ${task.frequency}`.toLowerCase().includes(query.toLowerCase())), [tasks, activeFrequency, query]);
   const readyCount = tasks.filter((task) => task.status === 'Ready').length;
@@ -42,8 +61,17 @@ function App() {
     setProcessing(true);
     setNotice('');
     setFileName(file.name);
+    setExtractedText('');
+    setShowExtractedText(false);
     try {
       const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+      try {
+        setExtractedText(await getExtractedTextPreview(pdf));
+      } catch (previewError) {
+        console.warn('Could not generate the extracted-text preview.', previewError);
+        setExtractedText('Text preview is unavailable for this PDF.');
+      }
+      // Debug preview is collected separately; maintenance task extraction remains unchanged.
       const extracted = await extractMaintenanceTasks(pdf, file.name);
       const now = Date.now();
       const imported = extracted.map((task, index) => ({ ...task, id: now + index }));
@@ -110,6 +138,15 @@ function App() {
           <div className="upload-icon"><FileText size={21} /></div><div className="upload-copy"><div className="upload-title">{processing ? 'Reading your machine manual…' : fileName ? 'Manual ready for review' : 'Start with your machine manual'}</div><div className="upload-hint">{fileName ? <><span className="filename"><Check size={13} /> {fileName}</span> <span className="hint-sep">·</span> PDF stays in your browser</> : 'Upload a PDF and we’ll identify maintenance tasks and their service intervals.'}</div></div>
           <div className="upload-action"><input ref={inputRef} type="file" accept="application/pdf,.pdf" hidden onChange={(event) => processPdf(event.target.files[0])} /><button className="button button-upload" disabled={processing} onClick={() => inputRef.current?.click()}>{processing ? <LoaderCircle size={16} className="spin" /> : <Upload size={16} />}{processing ? 'Analysing' : 'Upload PDF'}</button><span className="file-limit">PDF files only</span></div>
         </section>
+        <div style={{ marginTop: 10 }}>
+          <button className="button button-secondary" disabled={!extractedText || processing} onClick={() => setShowExtractedText((visible) => !visible)}>
+            {showExtractedText ? 'Hide Extracted Text' : 'Show Extracted Text'}
+          </button>
+          {showExtractedText && <div style={{ marginTop: 10 }}>
+            <label htmlFor="extracted-pdf-text" style={{ display: 'block', marginBottom: 6, color: '#68777d', fontSize: 13, fontWeight: 600 }}>Extracted PDF text (first 10,000 characters)</label>
+            <textarea id="extracted-pdf-text" readOnly value={extractedText} style={{ display: 'block', width: '100%', minHeight: 220, maxHeight: 360, overflowY: 'auto', resize: 'vertical', padding: 12, border: '1px solid #dfe4e6', borderRadius: 6, background: '#fff', color: '#34424a', font: '12px/1.5 monospace', whiteSpace: 'pre-wrap' }} />
+          </div>}
+        </div>
         {notice && <div className={`notice ${notice.startsWith('Found') ? 'notice-success' : 'notice-info'}`}><AlertCircle size={16} /><span>{notice}</span><button aria-label="Dismiss" onClick={() => setNotice('')}><X size={15} /></button></div>}
         <section className="stats-grid"><div className="stat-card total-stat"><div className="stat-top"><span className="stat-label">TOTAL TASKS</span><div className="stat-icon blue-icon"><ClipboardCheck size={17} /></div></div><div className="stat-value">{tasks.length}<span className="stat-unit">tasks</span></div><div className="stat-foot">Across {FREQUENCIES.length} maintenance intervals</div></div><div className="stat-card"><div className="stat-top"><span className="stat-label">READY TO SCHEDULE</span><div className="stat-icon green-icon"><ShieldCheck size={17} /></div></div><div className="stat-value">{readyCount}<span className="stat-unit">tasks</span></div><div className="stat-foot">{tasks.length - readyCount} awaiting review</div></div><div className="stat-card"><div className="stat-top"><span className="stat-label">MOST FREQUENT</span><div className="stat-icon amber-icon"><Clock3 size={17} /></div></div><div className="stat-value">{tasks.length ? FREQUENCIES.reduce((a, b) => counts[a] >= counts[b] ? a : b) : '—'}</div><div className="stat-foot">{tasks.length ? `${Math.max(...Object.values(counts))} tasks in this interval` : 'No tasks yet'}</div></div><div className="stat-card"><div className="stat-top"><span className="stat-label">MANUAL SOURCE</span><div className="stat-icon violet-icon"><FileText size={17} /></div></div><div className="stat-value source-value">{fileName || 'Sample plan'}</div><div className="stat-foot">{fileName ? 'PDF processed locally' : 'Upload a manual to get started'}</div></div></section>
         <section className="schedule-card"><div className="schedule-header"><div><div className="section-title-row"><h2>Maintenance schedule</h2><span className="task-count">{tasks.length} tasks</span></div><p className="section-description">Review, refine and organize your preventive maintenance activities.</p></div><button className="button button-add" onClick={addTask}><Plus size={16} /> Add task</button></div>
